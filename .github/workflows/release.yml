@@ -1,135 +1,136 @@
 name: release
 
-# Tag v<version> → the tag must match extension/manifest.json, the full CI verification
-# (ci.yml: unit tests, trust gate and its self-test, Chromium e2e) must pass on the tagged
-# commit, and only then is the zip built and published. Only the publish job can write.
-# The edge job then submits that same zip to the existing Edge Add-ons product for review.
-# Actions are pinned by commit SHA; the comment names the release tag the SHA was resolved from.
+# A push with GITHUB_TOKEN won't start another workflow. Create the tag and publish in this run.
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
+
+concurrency:
+  group: zauthenticator-release
+  queue: max
 
 permissions:
   contents: read
 
 jobs:
-  tag-version:
+  plan:
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.plan.outputs.version }}
+      bump: ${{ steps.plan.outputs.bump }}
+      skip: ${{ steps.plan.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
 
-      - name: Tag must equal v + manifest version
-        id: version
+      # checkout can reset origin/main to the event SHA even if a newer push arrived.
+      - name: Refresh main
         env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          VERSION=$(node -e "process.stdout.write(JSON.parse(require('fs').readFileSync('extension/manifest.json', 'utf8')).version)")
-          if [ "$TAG" != "v$VERSION" ]; then
-            echo "::error::tag $TAG does not match extension/manifest.json version $VERSION (expected v$VERSION)"
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          GH_TOKEN: ${{ github.token }}
+        run: git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+
+      - id: plan
+        run: node scripts/release-version.mjs plan >> "$GITHUB_OUTPUT"
 
   verify:
-    needs: tag-version
+    needs: plan
+    if: needs.plan.outputs.skip == 'false'
     uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
+    with:
+      version: ${{ needs.plan.outputs.version }}
 
   publish:
-    needs: [tag-version, verify]
+    needs: [plan, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      sha256: ${{ steps.release.outputs.sha256 }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
 
-      - name: Build zip
-        run: node scripts/build-zip.mjs
-
-      - name: Zip contents equal extension/ at the tagged commit
-        env:
-          VERSION: ${{ needs.tag-version.outputs.version }}
+      - name: Build the verified extension and check the archive
         run: |
-          mkdir "$RUNNER_TEMP/unzipped"
-          unzip -q "dist/zauthenticator-${VERSION}.zip" -d "$RUNNER_TEMP/unzipped"
+          node scripts/release-version.mjs set "$VERSION"
+          node scripts/build-zip.mjs
+          unzip -q "dist/zauthenticator-$VERSION.zip" -d "$RUNNER_TEMP/unzipped"
           diff -r extension "$RUNNER_TEMP/unzipped"
 
-      - name: Create GitHub release
+      - name: Publish version, tag and GitHub release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.tag-version.outputs.version }}
-        run: |
-          ZIP="dist/zauthenticator-${VERSION}.zip"
-          SHA256=$(sha256sum "$ZIP" | cut -d ' ' -f 1)
-          {
-            echo "Unzip, then load the folder with \"Load unpacked\" on chrome://extensions or edge://extensions (Developer mode). See the README."
-            echo
-            echo "sha256:"
-            echo
-            echo '```'
-            echo "${SHA256}  zauthenticator-${VERSION}.zip"
-            echo '```'
-            echo
-            echo "Check it with \`sha256sum zauthenticator-${VERSION}.zip\` (macOS: \`shasum -a 256 zauthenticator-${VERSION}.zip\`)."
-          } > "$RUNNER_TEMP/release-notes.md"
-          gh release create "$TAG" "$ZIP" --verify-tag --title "zauthenticator ${VERSION}" --notes-file "$RUNNER_TEMP/release-notes.md"
+          BUMP: ${{ needs.plan.outputs.bump }}
+        run: bash scripts/publish-release.sh
 
-  # Submits the released zip to the existing Edge Add-ons product. Microsoft still reviews it
-  # (up to seven business days); this does not publish listing text. Without the three secrets
-  # the job logs EDGE_SUBMIT=skipped and the GitHub release still stands.
-  # https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api
   edge:
-    needs: [tag-version, publish]
+    needs: [plan, publish]
+    if: needs.publish.outputs.sha256 != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
 
-      - name: Build zip
-        run: node scripts/build-zip.mjs
-
-      - name: Zip matches the GitHub release asset
+      # Check the bytes actually published. A second zip would have new file timestamps.
+      - name: Verify the GitHub release asset
+        id: asset
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.tag-version.outputs.version }}
+          SHA256: ${{ needs.publish.outputs.sha256 }}
         run: |
-          gh release download "$TAG" --pattern "zauthenticator-${VERSION}.zip" --dir "$RUNNER_TEMP"
-          cmp "dist/zauthenticator-${VERSION}.zip" "$RUNNER_TEMP/zauthenticator-${VERSION}.zip"
+          ZIP="zauthenticator-$VERSION.zip"
+          gh release download "v$VERSION" --pattern "$ZIP"
+          echo "$SHA256  $ZIP" | sha256sum -c -
+          if (( GITHUB_RUN_ATTEMPT > 1 )); then
+            prior=$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
+              --jq '.jobs[].steps[]? | select(.name == "Submit to Edge Add-ons" and .conclusion == "success") | .name')
+            if [[ -n "$prior" ]]; then
+              echo "This run has already submitted v$VERSION to Microsoft."
+              exit 0
+            fi
+          fi
+          echo 'submit=true' >> "$GITHUB_OUTPUT"
 
-      - name: Submit the package to Edge Add-ons
+      - name: Submit to Edge Add-ons
+        if: steps.asset.outputs.submit == 'true'
         env:
           EDGE_ADDONS_CLIENT_ID: ${{ secrets.EDGE_ADDONS_CLIENT_ID }}
           EDGE_ADDONS_API_KEY: ${{ secrets.EDGE_ADDONS_API_KEY }}
           EDGE_ADDONS_PRODUCT_ID: ${{ secrets.EDGE_ADDONS_PRODUCT_ID }}
-          VERSION: ${{ needs.tag-version.outputs.version }}
-        run: node scripts/edge-submit.mjs "dist/zauthenticator-${VERSION}.zip"
+        run: |
+          for key in EDGE_ADDONS_CLIENT_ID EDGE_ADDONS_API_KEY EDGE_ADDONS_PRODUCT_ID; do
+            if [[ ! "${!key}" =~ [^[:space:]] ]]; then
+              echo "::error::Missing $key"
+              exit 1
+            fi
+          done
+          node scripts/edge-submit.mjs "zauthenticator-$VERSION.zip"
