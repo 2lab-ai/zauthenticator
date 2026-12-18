@@ -111,6 +111,11 @@ jobs:
           gh release download "v$VERSION" --pattern "$ZIP"
           echo "$SHA256  $ZIP" | sha256sum -c -
           if (( GITHUB_RUN_ATTEMPT > 1 )); then
+            latest=$(gh release view --json tagName --jq .tagName)
+            if [[ "$latest" != "v$VERSION" ]]; then
+              echo "A newer release superseded v$VERSION. Skipping the old submission."
+              exit 0
+            fi
             prior=$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
               --jq '.jobs[].steps[]? | select(.name == "Submit to Edge Add-ons" and .conclusion == "success") | .name')
             if [[ -n "$prior" ]]; then
