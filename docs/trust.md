@@ -4,8 +4,8 @@ zauthenticator's [README](../README.md) and [privacy policy](../PRIVACY.md) make
 check from this repository. `npm run check` is a static gate (`scripts/check-policy.mjs`) that
 reads the source and prints one `PASS`/`FAIL` line per rule; `npm run e2e` loads the extension
 into a real Chromium and observes what it does. CI runs the unit tests, the gate, the gate's
-self-test and the end-to-end test on every push and pull request, and the release workflow runs
-the same job on the tagged commit before it publishes the zip.
+self-test and the end-to-end test on branches and pull requests. The release workflow runs
+the same checks with the selected manifest version before it publishes the zip.
 
 | Claim | How it is enforced | How to check |
 |---|---|---|

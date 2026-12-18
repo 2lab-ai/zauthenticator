@@ -1,4 +1,4 @@
-Changed in 0.4.0: change or remove the passphrase (two red confirmations; then a non-extractable browser key), export accounts as otpauth links or QR codes, an unlock-time display with Extend, input source and Caps Lock hints. No new permissions.
+Changed in 0.4.1: import TOTP QR codes and links that use otpauth://1/ without a counter. No new permissions.
 
 zauthenticator generates two-factor (TOTP) codes on the device. No account or test credentials are needed. Its pages and worker make no network requests.
 

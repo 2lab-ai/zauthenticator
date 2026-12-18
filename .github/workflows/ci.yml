@@ -1,14 +1,18 @@
 name: ci
 
-# Runs on branch pushes and pull requests, and is called by release.yml before it publishes,
-# so a release is verified by exactly these steps. Tag pushes are left to release.yml.
+# Main and v* pushes use this same job via release.yml, with the final manifest version.
 # Actions are pinned by commit SHA; the comment names the release tag the SHA was resolved from.
 on:
   push:
     branches:
       - '**'
+      - '!main'
   pull_request:
   workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -25,6 +29,12 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+
+      - name: Apply the release version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node scripts/release-version.mjs set "$VERSION"
 
       - run: npm ci
 

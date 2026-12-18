@@ -3,7 +3,7 @@
 [![Microsoft Edge Add-ons](https://img.shields.io/badge/dynamic/json?label=Edge%20Add-ons&query=%24.version&prefix=v&url=https%3A%2F%2Fmicrosoftedge.microsoft.com%2Faddons%2Fgetproductdetailsbycrxid%2Fdliacchcdohpbldddfmhmcpcdhdnakdp&color=0078D7)](https://microsoftedge.microsoft.com/addons/detail/dliacchcdohpbldddfmhmcpcdhdnakdp)
 [![Chrome Web Store: planned](https://img.shields.io/badge/Chrome%20Web%20Store-planned-lightgrey?logo=googlechrome&logoColor=white)](#install)
 [![Latest release](https://img.shields.io/github/v/release/2lab-ai/zauthenticator?label=release)](https://github.com/2lab-ai/zauthenticator/releases/latest)
-[![CI](https://github.com/2lab-ai/zauthenticator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/2lab-ai/zauthenticator/actions/workflows/ci.yml)
+[![Release](https://github.com/2lab-ai/zauthenticator/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/2lab-ai/zauthenticator/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/github/license/2lab-ai/zauthenticator)](LICENSE)
 
 An open-source two-factor (TOTP) authenticator for Chrome and Edge. It shows your login codes in
@@ -308,7 +308,7 @@ To report a vulnerability, see the [security policy](SECURITY.md).
 Each claim above can be checked from this repository. `npm run check` is a static gate that reads
 the source and prints one `PASS`/`FAIL` line per rule, and `npm run e2e` loads the extension into
 a real Chromium and observes the requests it makes and the pages it opens. CI runs both, with the
-unit tests and the gate's self-test, on every push and pull request and on each release tag.
+unit tests and the gate's self-test, on branches, pull requests and release candidates.
 [docs/trust.md](docs/trust.md) maps every claim to the rule or test that enforces it, says what
 those checks cannot see, and shows how to compare the two vendored QR libraries with their npm
 releases.
@@ -339,25 +339,29 @@ so no permission prompt appears.
 
 ### Releases
 
-Push a tag `v<version>` that matches `extension/manifest.json`. The release workflow runs the full
-CI job on the tagged commit, builds the zip, checks that it unpacks to exactly `extension/`, and
-publishes it with its sha256 as a GitHub release. Only the publishing job can write to the
-repository, and every action is pinned by commit SHA.
+Every push to `main` starts the [release workflow](.github/workflows/release.yml). By default it
+increments the latest stable tag's patch number, for example `v0.4.0` → `v0.4.1`. To choose a
+higher version, set it in `extension/manifest.json` before merging. A manually pushed
+`v<version>` tag must match the manifest.
 
-The same tag then uploads that zip to the existing Microsoft Edge Add-ons listing through the
-[Update REST API v1.1](https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api)
-and submits it for certification, with `store/listing/edge-certification-notes.txt` as the
-reviewer notes. Their first line says what changed in this version; if it names another version,
-the job replaces it with a line that names the tag. A successful run means Microsoft has the
-submission (In review, up to seven business days), not that the store serves the new version yet.
-A second submission while one is in review fails with `InProgressSubmission`. The API cannot
-change the description, screenshots or privacy answers; those stay a Partner Center edit, from the
-texts in [`store/listing/`](store/listing/). The job reads three repository secrets created at
-Partner Center under Microsoft Edge → Publish API: `EDGE_ADDONS_CLIENT_ID`, `EDGE_ADDONS_API_KEY`
-and `EDGE_ADDONS_PRODUCT_ID` (the product GUID from the extension overview, not the public listing
-id). Without them it logs `EDGE_SUBMIT=skipped` and the GitHub release still stands. The secrets
-were set on 2026-11-25; the API key expires on 2027-02-05, so renew it on the Publish API page and
-update `EDGE_ADDONS_API_KEY` before then.
+CI tests the extension with the selected version before anything is published. A newer push to
+`main` can supersede a pending release. Only the publishing job can write to the repository.
+It records the version in the manifest if needed, creates the tag, checks that the zip unpacks
+to exactly `extension/`, and publishes the zip and its SHA-256 on GitHub.
+
+The Edge job downloads that release zip, verifies its SHA-256 and submits it for certification
+through the [Edge Add-ons Update REST API](https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api).
+Microsoft reviews the update before it reaches the store. The job uses
+[`edge-certification-notes.txt`](store/listing/edge-certification-notes.txt) for reviewer notes,
+replacing the first line with the tag if it describes an older version. Edit listing text,
+screenshots and privacy answers in Partner Center.
+
+The Edge job fails if any of the three repository secrets is missing. Set
+`EDGE_ADDONS_CLIENT_ID` and `EDGE_ADDONS_API_KEY` from Partner Center → Microsoft Edge → Publish
+API, and `EDGE_ADDONS_PRODUCT_ID` to the product GUID from the extension overview. Renew the API
+key before it expires on 2027-02-05. If a previous update is still in review
+(`InProgressSubmission`), wait for it to finish. Once the issue is resolved, use **Re-run failed
+jobs** in GitHub Actions to retry the submission with the existing GitHub release.
 
 The Chrome Web Store listing does not exist yet. Once it does, the same zip is uploaded there by
 hand, following [`store/listing/submission-checklist.md`](store/listing/submission-checklist.md).
@@ -527,6 +531,11 @@ Chrome 웹 스토어에 올라가기 전까지 Chrome에서는 직접 설치해�
 ### 개발
 
 `npm ci` 후 `npm test`, `npm run check`, `node scripts/check-policy.mjs --self-test`, `npm run e2e`,
-`npm run zip`을 실행해요. `v<버전>` 태그를 올리면 릴리스 워크플로가 GitHub 릴리스를 만들고 같은 zip을
-Microsoft Edge 추가 기능에 심사 요청으로 올려요. 자세한 내용은 영문 [Development](#development)에 있어요.
+`npm run zip`을 실행해요.
+
+`main`에 푸시하면 기본적으로 `0.4.0`에서 `0.4.1`로 바뀌듯 패치 버전이 한 단계 올라가요. 병합 전에
+`extension/manifest.json`에 더 높은 버전을 지정할 수도 있어요. 해당 버전으로 CI를 통과하면 자동으로
+태그와 GitHub 릴리스를 만들고 같은 ZIP을 Microsoft Edge 추가 기능 심사에 제출해요.
+심사에 통과하면 스토어에 반영돼요. 자세한 내용은 [Releases](#releases)(영문)에 있어요.
+
 라이선스는 MIT예요.
