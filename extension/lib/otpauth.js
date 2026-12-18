@@ -97,13 +97,20 @@ const SINGLE_PARAMS = new Set(['secret', 'issuer', 'algorithm', 'digits', 'perio
 
 // application/x-www-form-urlencoded, like URLSearchParams ('+' is a space), except that
 // malformed percent-encoding is an error instead of being kept literally or replaced.
-function parseQuery(query) {
+function parseQuery(query, type) {
   const params = new Map();
   for (const pair of query.split('&')) {
     if (pair === '') continue;
     const eq = pair.indexOf('=');
     const name = decodeComponent((eq === -1 ? pair : pair.slice(0, eq)).replaceAll('+', ' '), 'query');
     const value = decodeComponent((eq === -1 ? '' : pair.slice(eq + 1)).replaceAll('+', ' '), 'query');
+    // The numeric alias is ambiguous. Check every decoded pair before ignoring extra fields.
+    if (type === '1') {
+      const key = name.trim().toLowerCase();
+      if (key === 'counter' || (key === 'type' && value.trim().toLowerCase() === 'hotp')) {
+        throw new Error('HOTP is not supported');
+      }
+    }
     if (!SINGLE_PARAMS.has(name)) continue;
     if (params.has(name)) throw new Error(`Duplicate ${name} parameter`);
     params.set(name, value);
@@ -112,7 +119,8 @@ function parseQuery(query) {
 }
 
 /**
- * Parse an `otpauth://totp/...` URI.
+ * Parse an `otpauth://totp/...` URI. For import only, accept the nonstandard `otpauth://1/...`
+ * alias unless a counter or an explicit type=hotp indicates a counter-based account.
  *
  * The label is `Issuer:account` or `account` (percent-encoded; a literal or encoded colon
  * separates the prefix). The issuer is the `issuer` query parameter or the label prefix; when
@@ -139,9 +147,9 @@ export function parse(uri) {
 
   const [, type, path, query = ''] = match;
   if (type.toLowerCase() === 'hotp') throw new Error('HOTP is not supported');
-  if (type.toLowerCase() !== 'totp') throw new Error(`Unsupported OTP type: ${type || '(none)'}`);
+  if (type.toLowerCase() !== 'totp' && type !== '1') throw new Error(`Unsupported OTP type: ${type || '(none)'}`);
 
-  const params = parseQuery(query);
+  const params = parseQuery(query, type);
   const issuerParam = text(params.get('issuer'));
   const { prefix, label } = splitLabel(path, issuerParam);
   if (issuerParam && text(prefix) && text(prefix) !== issuerParam) {

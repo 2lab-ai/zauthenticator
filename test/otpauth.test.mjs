@@ -18,6 +18,29 @@ test('parse defaults algorithm, digits and period', () => {
   });
 });
 
+test('parse imports type 1 as TOTP and format writes the standard type', () => {
+  for (const options of ['', '&algorithm=SHA256&digits=8&period=60']) {
+    const suffix = `Example:alice?secret=${SECRET}&issuer=Example${options}`;
+    const account = parse(`otpauth://1/${suffix}`);
+    assert.deepEqual(account, parse(`otpauth://totp/${suffix}`));
+    assert.ok(format(account).startsWith('otpauth://totp/'));
+    assert.deepEqual(parse(format(account)), account);
+  }
+});
+
+test('parse rejects HOTP hints on type 1 and preserves normal validation', () => {
+  const base = `otpauth://1/Example:alice?secret=${SECRET}`;
+  for (const hint of ['counter=0', 'counter', 'COUNTER=', '%63ounter=1', 'type=hotp', 'type=totp&T%59PE=HOTP']) {
+    assert.throws(() => parse(`${base}&${hint}`), /HOTP is not supported/, hint);
+  }
+  assert.throws(() => parse(`${base}&issuer=Other`), /does not match the label prefix/);
+  assert.throws(() => parse(`${base}&%73ecret=${SECRET}`), /Duplicate secret/);
+  assert.throws(() => parse('otpauth://1/Example:alice?secret=!'), /Invalid secret/);
+  for (const type of ['0', '2', '01', '%31']) {
+    assert.throws(() => parse(`otpauth://${type}/alice?secret=${SECRET}`), /Unsupported OTP type/, type);
+  }
+});
+
 test('parse handles a label without an issuer prefix', () => {
   const account = parse(`otpauth://totp/alice@example.com?secret=${SECRET}`);
   assert.equal(account.issuer, '');

@@ -115,6 +115,18 @@ const QR_ACCOUNT = {
   period: 30,
 };
 
+// Render a synthetic numeric-type link in memory. The TOTP reference still uses node:crypto.
+const NUMERIC_QR = {
+  name: 'qr-numeric',
+  uri: 'otpauth://1/Numeric:alice@example.org?secret=PJQXK5DIFVSTEZJNOFZC23TVNVSXE2LD&issuer=Numeric',
+  issuer: 'Numeric',
+  label: 'alice@example.org',
+  secret: 'PJQXK5DIFVSTEZJNOFZC23TVNVSXE2LD',
+  algorithm: 'sha1',
+  digits: 6,
+  period: 30,
+};
+
 // QR fixtures, generated once outside the repository with segno 1.6.6 (error level M, scale 4,
 // border 4) and pinned here by sha256; a fixture with another hash fails the step.
 //   qr-otpauth-qrtest.png  180x180 PNG, 430 bytes,
@@ -224,7 +236,7 @@ async function readStorage(page) {
 
 // Every encoding of each secret that plaintext storage could plausibly use.
 function secretForms() {
-  return [...ACCOUNTS, ...CONCURRENT_ACCOUNTS, TYPED, QR_ACCOUNT].flatMap(({ secret }) => {
+  return [...ACCOUNTS, ...CONCURRENT_ACCOUNTS, TYPED, QR_ACCOUNT, NUMERIC_QR].flatMap(({ secret }) => {
     const raw = base32ToBytes(secret);
     return [
       secret,
@@ -441,6 +453,25 @@ function fixtureBytes(fixture) {
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   if (sha256 !== fixture.sha256) throw new Error(`${path.basename(fixture.file)} sha256 ${sha256}, expected ${fixture.sha256}`);
   return bytes;
+}
+
+async function webpQrFile(page, uri) {
+  const data = await page.evaluate((text) => {
+    const qr = globalThis.qrcode(0, 'M');
+    qr.addData(text, 'Byte');
+    qr.make();
+    const canvas = document.createElement('canvas');
+    const scale = 5;
+    canvas.width = canvas.height = (qr.getModuleCount() + 8) * scale;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(4 * scale, 4 * scale);
+    qr.renderTo2dContext(ctx, scale);
+    return canvas.toDataURL('image/webp');
+  }, uri);
+  if (!data.startsWith('data:image/webp;base64,')) throw new Error('Expected a WebP QR image');
+  return { name: 'numeric.webp', mimeType: 'image/webp', buffer: Buffer.from(data.split(',')[1], 'base64') };
 }
 
 function findRecord(parsed) {
@@ -1430,6 +1461,23 @@ try {
         svgError === ui.imageFormat && svgState === 'add' && after.length === countBefore && !after.some((r) => r.issuer === QR_SVG.issuer),
         `${path.basename(QR_SVG.file)} (${QR_SVG.mimeType}): #add-error "${svgError}" (expected "${ui.imageFormat}", catalog ${ui.catalog}), state ${svgState}; then ${after.length} rows (before ${countBefore}), ${QR_SVG.issuer} row ${after.some((r) => r.issuer === QR_SVG.issuer)}`,
       );
+
+      await pageQ.click('#add-btn');
+      await waitState(pageQ, 'add', 10000);
+      await pageQ.setInputFiles('#scan-file-input', await webpQrFile(pageQ, NUMERIC_QR.uri));
+      await pageQ.waitForFunction(
+        () => document.body.dataset.state === 'list' || document.querySelector('#add-error').textContent.trim(),
+        null,
+        { timeout: 15000 },
+      );
+      const added = (await rows(pageQ)).rows.filter((r) => r.issuer === NUMERIC_QR.issuer && r.label === NUMERIC_QR.label);
+      rep.check(
+        'qr-image-numeric',
+        (await stateOf(pageQ)) === 'list' && added.length === 1,
+        `numeric.webp: #add-error "${await pageQ.textContent('#add-error')}", ${added.length} matching accounts`,
+      );
+      if (added.length === 1) await checkCode(rep, pageQ, NUMERIC_QR, '');
+      checkStorage(rep, 'storage-ciphertext-only:after-numeric-qr', await readStorage(pageQ));
     } catch (err) {
       // stepRun describes the pages still open; this one is closed below.
       err.message = `${err.message.split('\n')[0]} [QR page: ${await describePage(pageQ)}]`;
